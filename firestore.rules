@@ -1,0 +1,484 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny catch-all (explicitly matched rules below grant access)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Helper Functions ──────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        || (
+          request.auth.token.email == 'tanishqt00@gmail.com'
+          && request.auth.token.email_verified == true
+        )
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_.\\-]+$');
+    }
+
+    function isBoundedId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isReservedUsername(name) {
+      return name in ['admin', 'support', 'curator', 'codex', 'moderator', 'root', 'system'];
+    }
+
+    // Allows empty/null or http(s) URLs while blocking javascript:, data:, vbscript:, HTML injection
+    function isSafeUrlOrEmpty(val) {
+      return val == null || val == '' || (
+        val is string
+        && val.size() <= 2000
+        && val.matches('^https?://[^\\s"\'<>]+$')
+      );
+    }
+
+    function isNullableIdValue(val, maxLen) {
+      return val == null || val is number || (val is string && val.size() <= maxLen);
+    }
+
+    function isNullableDateValue(val) {
+      return val == null || val is number || val is timestamp || (val is string && val.size() <= 64);
+    }
+
+    function isValidYearValue(val) {
+      return val == null || val == ''
+        || (val is number && val >= 1900 && val <= 2100)
+        || (val is string && val.size() <= 16);
+    }
+
+    function isValidEpisodeCount(val) {
+      return val == null || val == ''
+        || (val is number && val >= 0 && val <= 100000)
+        || (val is string && val.size() <= 16);
+    }
+
+    function isValidSeasonCount(val) {
+      return val == null || val == ''
+        || (val is number && val >= 0 && val <= 50)
+        || (val is string && val.size() <= 16);
+    }
+
+    function isAcceptedFriendOf(userId) {
+      let p = /databases/$(database)/documents/users/$(userId)/friends/$(request.auth.uid);
+      return exists(p) && get(p).data.status == 'accepted';
+    }
+
+    function isBlockedBy(recipientId) {
+      return exists(/databases/$(database)/documents/users/$(recipientId)/blocked/$(request.auth.uid));
+    }
+
+    // Library visibility defaults to friends-only; supports legacy boolean true as public
+    function isLibraryReadable(userId) {
+      let profilePath = /databases/$(database)/documents/users/$(userId)/profile/main;
+      let friendPath = /databases/$(database)/documents/users/$(userId)/friends/$(request.auth.uid);
+      return exists(profilePath) && (
+        get(profilePath).data.get('libraryPublic', 'friends') in ['public', true]
+        || (
+          get(profilePath).data.get('libraryPublic', 'friends') == 'friends'
+          && exists(friendPath)
+          && get(friendPath).data.status == 'accepted'
+        )
+      );
+    }
+
+    function isValidProfileCreate(data) {
+      return data.keys().hasAll(['username', 'displayUsername'])
+        && data.keys().hasOnly([
+          'username', 'displayUsername',
+          'joinedAt', 'libraryPublic', 'allowRequests', 'showInSearch'
+        ])
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 20
+        && data.username.matches('^[a-z0-9_]+$')
+        && !isReservedUsername(data.username)
+        && data.displayUsername is string && data.displayUsername.size() >= 1 && data.displayUsername.size() <= 50
+        && (!('joinedAt' in data) || isNullableDateValue(data.joinedAt))
+        && (!('libraryPublic' in data) || data.libraryPublic in ['public', 'friends', 'private'])
+        && (!('allowRequests' in data) || data.allowRequests is bool)
+        && (!('showInSearch' in data) || data.showInSearch is bool);
+    }
+
+    // Partial update validator for profile/main:
+    // 'email' and 'friendCode' are permitted ONLY for legacy deleteField() cleanup
+    // (enforced via !('email' in incoming()) and !('friendCode' in incoming())).
+    function isValidProfileUpdate() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return (!('username' in existing()) || incoming().username == existing().username)
+        && (
+          isValidProfileCreate(incoming())
+          || (
+            'username' in existing()
+            && changed.hasOnly([
+              'displayUsername', 'libraryPublic', 'allowRequests', 'showInSearch', 'email', 'friendCode'
+            ])
+            && (!changed.hasAny(['email']) || !('email' in incoming()))
+            && (!changed.hasAny(['friendCode']) || !('friendCode' in incoming()))
+            && (!changed.hasAny(['displayUsername'])
+              || (incoming().displayUsername is string && incoming().displayUsername.size() >= 1 && incoming().displayUsername.size() <= 50))
+            && (!changed.hasAny(['libraryPublic'])
+              || incoming().libraryPublic in ['public', 'friends', 'private'])
+            && (!changed.hasAny(['allowRequests']) || incoming().allowRequests is bool)
+            && (!changed.hasAny(['showInSearch']) || incoming().showInSearch is bool)
+          )
+        );
+    }
+
+    function isValidPrivateProfile(data) {
+      return data.keys().hasOnly(['email', 'friendCode'])
+        && (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 150))
+        && (!('friendCode' in data) || data.friendCode == null || (data.friendCode is string && data.friendCode.size() <= 32));
+    }
+
+    function isValidPrefs(data) {
+      return data.keys().hasOnly(['ids', 'genres', 'timestamps', 'updatedAt'])
+        && (!('ids' in data) || (data.ids is list && data.ids.size() <= 500))
+        && (!('genres' in data) || data.genres is map)
+        && (!('timestamps' in data) || data.timestamps is map)
+        && (!('updatedAt' in data) || data.updatedAt is number);
+    }
+
+    function isValidLibraryItem(data) {
+      return data.keys().hasAll(['title'])
+        && data.keys().hasOnly([
+          'id', 'title', 'type', 'status', 'tier', 'poster', 'link',
+          'year', 'episodes', 'episodesTotal', 'episodesWatched',
+          'season', 'genres', 'notes',
+          'seasonCount', 'watchedSeasons', 'stremioId', 'jikanId',
+          'malId', 'kitsuId', 'dateAdded',
+          'markedForRewatch', 'rewatchCount', 'lastRewatchedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 500
+        && (!('id' in data) || isNullableIdValue(data.id, 128))
+        && (!('type' in data) || data.type == null || data.type in ['', 'Anime', 'Movie', 'Web Series', 'Series', 'OVA', 'Special'])
+        && (!('status' in data) || data.status == null || data.status in ['', 'Plan to Watch', 'Watching', 'Completed', 'On Hold', 'Dropped'])
+        && (!('tier' in data) || data.tier == null || data.tier in ['', 'S', 'A', 'B', 'C', 'D', 'E', 'F'])
+        && (!('poster' in data) || isSafeUrlOrEmpty(data.poster))
+        && (!('link' in data) || isSafeUrlOrEmpty(data.link))
+        && (!('year' in data) || isValidYearValue(data.year))
+        && (!('episodes' in data) || isValidEpisodeCount(data.episodes))
+        && (!('episodesTotal' in data) || isValidEpisodeCount(data.episodesTotal))
+        && (!('episodesWatched' in data) || isValidEpisodeCount(data.episodesWatched))
+        && (!('season' in data) || data.season == null || (data.season is string && data.season.size() <= 100))
+        && (!('genres' in data) || data.genres == null || (data.genres is list && data.genres.size() <= 30))
+        && (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 20000))
+        && (!('seasonCount' in data) || isValidSeasonCount(data.seasonCount))
+        && (!('watchedSeasons' in data) || data.watchedSeasons == null || (data.watchedSeasons is list && data.watchedSeasons.size() <= 100))
+        && (!('stremioId' in data) || isNullableIdValue(data.stremioId, 128))
+        && (!('jikanId' in data) || isNullableIdValue(data.jikanId, 128))
+        && (!('malId' in data) || isNullableIdValue(data.malId, 64))
+        && (!('kitsuId' in data) || isNullableIdValue(data.kitsuId, 128))
+        && (!('dateAdded' in data) || isNullableDateValue(data.dateAdded))
+        && (!('markedForRewatch' in data) || data.markedForRewatch is bool)
+        && (!('rewatchCount' in data) || data.rewatchCount == null || (data.rewatchCount is number && data.rewatchCount >= 0 && data.rewatchCount <= 10000))
+        && (!('lastRewatchedAt' in data) || isNullableDateValue(data.lastRewatchedAt));
+    }
+
+    // Partial update validator for library items so +1 episode, rewatch toggle, tier quick-assign, or partial edits
+    // never fail because an existing legacy doc has untouched old fields
+    function isValidLibraryPartialUpdate() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      let d = incoming();
+      return changed.hasOnly([
+          'id', 'title', 'type', 'status', 'tier', 'poster', 'link',
+          'year', 'episodes', 'episodesTotal', 'episodesWatched',
+          'season', 'genres', 'notes',
+          'seasonCount', 'watchedSeasons', 'stremioId', 'jikanId',
+          'malId', 'kitsuId', 'dateAdded',
+          'markedForRewatch', 'rewatchCount', 'lastRewatchedAt'
+        ])
+        && (!changed.hasAny(['title']) || (d.title is string && d.title.size() >= 1 && d.title.size() <= 500))
+        && (!changed.hasAny(['id']) || isNullableIdValue(d.id, 128))
+        && (!changed.hasAny(['type']) || d.type == null || d.type in ['', 'Anime', 'Movie', 'Web Series', 'Series', 'OVA', 'Special'])
+        && (!changed.hasAny(['status']) || d.status == null || d.status in ['', 'Plan to Watch', 'Watching', 'Completed', 'On Hold', 'Dropped'])
+        && (!changed.hasAny(['tier']) || d.tier == null || d.tier in ['', 'S', 'A', 'B', 'C', 'D', 'E', 'F'])
+        && (!changed.hasAny(['poster']) || isSafeUrlOrEmpty(d.poster))
+        && (!changed.hasAny(['link']) || isSafeUrlOrEmpty(d.link))
+        && (!changed.hasAny(['year']) || isValidYearValue(d.year))
+        && (!changed.hasAny(['episodes']) || isValidEpisodeCount(d.episodes))
+        && (!changed.hasAny(['episodesTotal']) || isValidEpisodeCount(d.episodesTotal))
+        && (!changed.hasAny(['episodesWatched']) || isValidEpisodeCount(d.episodesWatched))
+        && (!changed.hasAny(['season']) || d.season == null || (d.season is string && d.season.size() <= 100))
+        && (!changed.hasAny(['genres']) || d.genres == null || (d.genres is list && d.genres.size() <= 30))
+        && (!changed.hasAny(['notes']) || d.notes == null || (d.notes is string && d.notes.size() <= 20000))
+        && (!changed.hasAny(['seasonCount']) || isValidSeasonCount(d.seasonCount))
+        && (!changed.hasAny(['watchedSeasons']) || d.watchedSeasons == null || (d.watchedSeasons is list && d.watchedSeasons.size() <= 100))
+        && (!changed.hasAny(['stremioId']) || isNullableIdValue(d.stremioId, 128))
+        && (!changed.hasAny(['jikanId']) || isNullableIdValue(d.jikanId, 128))
+        && (!changed.hasAny(['malId']) || isNullableIdValue(d.malId, 64))
+        && (!changed.hasAny(['kitsuId']) || isNullableIdValue(d.kitsuId, 128))
+        && (!changed.hasAny(['dateAdded']) || isNullableDateValue(d.dateAdded))
+        && (!changed.hasAny(['markedForRewatch']) || d.markedForRewatch is bool)
+        && (!changed.hasAny(['rewatchCount']) || d.rewatchCount == null || (d.rewatchCount is number && d.rewatchCount >= 0 && d.rewatchCount <= 10000))
+        && (!changed.hasAny(['lastRewatchedAt']) || isNullableDateValue(d.lastRewatchedAt));
+    }
+
+    function isValidFriendDoc(data) {
+      return data.keys().hasAll(['status', 'since'])
+        && data.keys().hasOnly(['status', 'since', 'isFavorite', 'nickname'])
+        && data.status in ['pending_sent', 'pending_received', 'accepted']
+        && data.since is number
+        && (!('isFavorite' in data) || data.isFavorite is bool)
+        && (!('nickname' in data) || data.nickname == null || (data.nickname is string && data.nickname.size() <= 50));
+    }
+
+    function isValidFriendMetadataPatch() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return changed.hasOnly(['isFavorite', 'nickname'])
+        && (!changed.hasAny(['isFavorite']) || incoming().isFavorite is bool)
+        && (!changed.hasAny(['nickname']) || incoming().nickname == null || (incoming().nickname is string && incoming().nickname.size() <= 50));
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['type', 'fromUid', 'fromUsername', 'sentAt', 'read'])
+        && data.keys().hasOnly([
+          'type', 'fromUid', 'fromUsername', 'sentAt', 'read',
+          'itemTitle', 'itemPoster', 'itemTier', 'itemType', 'itemGenres',
+          'itemStremioId', 'itemJikanId', 'itemMalId', 'itemKitsuId',
+          'itemLink', 'senderNote'
+        ])
+        && data.type in ['friend_request', 'request_accepted', 'unfriended', 'recommendation']
+        && data.fromUid is string && data.fromUid == request.auth.uid
+        && data.fromUsername is string && data.fromUsername.size() >= 1 && data.fromUsername.size() <= 100
+        && data.sentAt is number
+        && data.sentAt >= request.time.toMillis() - 300000
+        && data.sentAt <= request.time.toMillis() + 300000
+        && data.read is bool
+        && (!('itemTitle' in data) || data.itemTitle == null || (data.itemTitle is string && data.itemTitle.size() <= 500))
+        && (!('itemPoster' in data) || isSafeUrlOrEmpty(data.itemPoster))
+        && (!('itemTier' in data) || data.itemTier == null || data.itemTier in ['', 'S', 'A', 'B', 'C', 'D', 'E', 'F'])
+        && (!('itemType' in data) || data.itemType == null || data.itemType in ['', 'Anime', 'Movie', 'Web Series', 'Series', 'OVA', 'Special'])
+        && (!('itemGenres' in data) || data.itemGenres == null || (data.itemGenres is list && data.itemGenres.size() <= 30))
+        && (!('itemStremioId' in data) || isNullableIdValue(data.itemStremioId, 128))
+        && (!('itemJikanId' in data) || isNullableIdValue(data.itemJikanId, 128))
+        && (!('itemMalId' in data) || isNullableIdValue(data.itemMalId, 64))
+        && (!('itemKitsuId' in data) || isNullableIdValue(data.itemKitsuId, 128))
+        && (!('itemLink' in data) || isSafeUrlOrEmpty(data.itemLink))
+        && (!('senderNote' in data) || data.senderNote == null || (data.senderNote is string && data.senderNote.size() <= 500));
+    }
+
+    function canSendNotificationTo(userId, data) {
+      let callerProfile = /databases/$(database)/documents/users/$(request.auth.uid)/profile/main;
+      let recipientFriendDoc = /databases/$(database)/documents/users/$(userId)/friends/$(request.auth.uid);
+      let callerFriendDoc = /databases/$(database)/documents/users/$(request.auth.uid)/friends/$(userId);
+      return exists(callerProfile)
+        && data.fromUsername == get(callerProfile).data.username
+        && (
+          (data.type == 'recommendation' && isAcceptedFriendOf(userId))
+          || (data.type == 'unfriended'
+            && !existsAfter(recipientFriendDoc)
+            && (
+              isAcceptedFriendOf(userId)
+              || (exists(callerFriendDoc) && get(callerFriendDoc).data.status == 'accepted')
+            ))
+          || (data.type == 'friend_request'
+            && existsAfter(recipientFriendDoc)
+            && getAfter(recipientFriendDoc).data.status == 'pending_received')
+          || (data.type == 'request_accepted'
+            && exists(callerFriendDoc)
+            && get(callerFriendDoc).data.status == 'pending_received'
+            && existsAfter(recipientFriendDoc)
+            && getAfter(recipientFriendDoc).data.status == 'accepted')
+        );
+    }
+
+    // ── Non-PII Connection Healthcheck ───────────────────────────
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    // ── Admins Allowlist (managed server-side / Firebase Console) ─
+    match /admins/{adminId} {
+      allow get: if isOwner(adminId);
+      allow list, create, update, delete: if false;
+    }
+
+    // ── Collection Group Queries (Admin Directory) ────────────────
+    // Safe: profile/main contains only non-PII public fields
+    match /{path=**}/profile/{document} {
+      allow read: if isSignedIn();
+    }
+
+    // ── Friend Invite Codes Registry (Q1-1) ───────────────────────
+    match /friendCodes/{code} {
+      allow get: if isSignedIn() && code.matches('^[0-9]{9,12}$');
+      allow list: if false;
+      allow create: if isSignedIn()
+        && code.matches('^[0-9]{9,12}$')
+        && incoming().keys().hasAll(['uid'])
+        && incoming().keys().hasOnly(['uid'])
+        && incoming().uid == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/main)
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/private/main).data.friendCode == code;
+      allow update: if false;
+      allow delete: if isSignedIn() && existing().uid == request.auth.uid;
+    }
+
+    // ── Usernames Registry (Q1-2: requires atomic profile/main) ───
+    match /usernames/{username} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && username is string
+        && username.size() >= 3 && username.size() <= 20
+        && username.matches('^[a-z0-9_]+$')
+        && !isReservedUsername(username)
+        && incoming().keys().hasAll(['uid'])
+        && incoming().keys().hasOnly(['uid'])
+        && incoming().uid == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/profile/main)
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/profile/main).data.username == username;
+      allow update: if false;
+      allow delete: if isSignedIn() && existing().uid == request.auth.uid;
+    }
+
+    // ── Users Root & Subcollections ───────────────────────────────
+    match /users/{userId} {
+      // Personal Media Library (owner, admin View Codex, or permitted friend/public)
+      match /library/{itemId} {
+        allow read: if isOwner(userId) || isAdmin() || (isSignedIn() && isLibraryReadable(userId));
+        allow create: if isOwner(userId) && isBoundedId(itemId) && isValidLibraryItem(incoming());
+        allow update: if isOwner(userId) && isBoundedId(itemId) && (
+          isValidLibraryItem(incoming()) || isValidLibraryPartialUpdate()
+        );
+        allow delete: if isOwner(userId) && isBoundedId(itemId);
+      }
+
+      // Public Social Profile
+      match /profile/{docId} {
+        allow read: if isSignedIn();
+        allow create: if isOwner(userId)
+          && docId == 'main'
+          && isValidProfileCreate(incoming())
+          && existsAfter(/databases/$(database)/documents/usernames/$(incoming().username))
+          && getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data.uid == request.auth.uid;
+        allow update: if isOwner(userId) && docId == 'main' && isValidProfileUpdate();
+        allow delete: if isOwner(userId) && docId == 'main';
+      }
+
+      // Private PII & Friend Code (Q1-6: strictly owner-only; admin blocked)
+      match /private/{docId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId) && docId == 'main' && isValidPrivateProfile(incoming());
+        allow delete: if isOwner(userId) && docId == 'main';
+      }
+
+      // Owner-Only Blocked Users List (Q1-3)
+      match /blocked/{otherUid} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && isValidId(otherUid)
+          && otherUid != userId
+          && incoming().keys().hasAll(['since'])
+          && incoming().keys().hasOnly(['since'])
+          && incoming().since is number;
+        allow delete: if isOwner(userId) && isBoundedId(otherUid);
+      }
+
+      // Synced User Preferences (e.g., rejected Discover items)
+      match /prefs/{prefId} {
+        allow get: if isOwner(userId) && isValidId(prefId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(prefId) && isValidPrefs(incoming());
+        allow delete: if isOwner(userId) && isBoundedId(prefId);
+      }
+
+      // Notifications Inbox (Q1-3: blocks blocked senders & enforces ±5m sentAt window)
+      match /notifications/{notifId} {
+        allow read: if isOwner(userId);
+        allow create: if isSignedIn()
+          && isValidId(notifId)
+          && userId != request.auth.uid
+          && !isBlockedBy(userId)
+          && isValidNotification(incoming())
+          && incoming().read == false
+          && canSendNotificationTo(userId, incoming());
+        allow update: if isOwner(userId)
+          && isBoundedId(notifId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+          && incoming().read is bool;
+        allow delete: if isOwner(userId) && isBoundedId(notifId);
+      }
+
+      // Friends & Friend Requests (supports cross-user request/accept/decline/remove)
+      match /friends/{friendId} {
+        allow get: if isSignedIn() && isValidId(friendId) && (request.auth.uid == userId || request.auth.uid == friendId);
+        allow list: if isOwner(userId);
+
+        allow create: if isSignedIn()
+          && isValidId(friendId)
+          && userId != friendId
+          && isValidFriendDoc(incoming())
+          && (
+            // Sender writes pending_sent to own friends list
+            (isOwner(userId) && incoming().status == 'pending_sent')
+            ||
+            // Sender writes pending_received to recipient's friends list (only if not blocked and target allows requests)
+            (request.auth.uid == friendId
+              && incoming().status == 'pending_received'
+              && !isBlockedBy(userId)
+              && (!exists(/databases/$(database)/documents/users/$(userId)/profile/main)
+                || get(/databases/$(database)/documents/users/$(userId)/profile/main).data.get('allowRequests', true) == true))
+            ||
+            // Recovery: if recipient accepts a request whose sender doc was missing,
+            // allow creating accepted only when recipient's own doc is pending_received
+            (request.auth.uid == friendId
+              && incoming().status == 'accepted'
+              && exists(/databases/$(database)/documents/users/$(friendId)/friends/$(userId))
+              && get(/databases/$(database)/documents/users/$(friendId)/friends/$(userId)).data.status == 'pending_received')
+          );
+
+        allow update: if isSignedIn()
+          && isValidId(friendId)
+          && userId != friendId
+          && (
+            // Recipient accepts an incoming friend request on own friends list
+            (isOwner(userId)
+              && existing().status == 'pending_received'
+              && incoming().status == 'accepted'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'since'])
+              && incoming().since is number)
+            ||
+            // Recipient accepts -> updates sender's pending_sent doc to accepted
+            (request.auth.uid == friendId
+              && existing().status == 'pending_sent'
+              && incoming().status == 'accepted'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'since'])
+              && incoming().since is number)
+            ||
+            // Owner toggles favorite or sets nickname on an accepted friend (legacy-safe)
+            (isOwner(userId)
+              && existing().status == 'accepted'
+              && incoming().status == 'accepted'
+              && isValidFriendMetadataPatch())
+          );
+
+        allow delete: if isSignedIn()
+          && isBoundedId(friendId)
+          && (isOwner(userId) || request.auth.uid == friendId);
+      }
+    }
+  }
+}

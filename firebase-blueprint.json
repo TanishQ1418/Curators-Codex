@@ -1,0 +1,325 @@
+{
+  "entities": {
+    "UsernameMapping": {
+      "title": "UsernameMapping",
+      "description": "Maps a unique lowercase username to a Firebase Auth user UID for fast prefix/exact lookup.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "The Firebase Auth UID of the user owning this username."
+        }
+      },
+      "required": ["uid"]
+    },
+    "FriendCodeMapping": {
+      "title": "FriendCodeMapping",
+      "description": "Maps a 9-12 digit invite code to a Firebase Auth user UID (get-only, never listable).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "The Firebase Auth UID of the user owning this invite code."
+        }
+      },
+      "required": ["uid"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public social profile and visibility settings for a Curator's Codex user (no PII).",
+      "type": "object",
+      "properties": {
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 20,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "displayUsername": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "joinedAt": {
+          "type": "number"
+        },
+        "libraryPublic": {
+          "type": "string",
+          "enum": ["public", "friends", "private"]
+        },
+        "allowRequests": {
+          "type": "boolean"
+        },
+        "showInSearch": {
+          "type": "boolean"
+        }
+      },
+      "required": ["username", "displayUsername"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private user PII and friend invite code, strictly readable only by the account owner.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 150
+        },
+        "friendCode": {
+          "type": "string",
+          "maxLength": 32
+        }
+      }
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Owner-only record blocking another UID from sending friend requests or notifications.",
+      "type": "object",
+      "properties": {
+        "since": {
+          "type": "number",
+          "description": "Epoch millisecond timestamp when the user was blocked."
+        }
+      },
+      "required": ["since"]
+    },
+    "UserPrefs": {
+      "title": "UserPrefs",
+      "description": "Owner-only synced preferences such as Discover rejected titles and taste penalties.",
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array"
+        },
+        "genres": {
+          "type": "object"
+        },
+        "timestamps": {
+          "type": "object"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      }
+    },
+    "LibraryEntry": {
+      "title": "LibraryEntry",
+      "description": "A media entry (Anime, Movie, Web Series, OVA, Special) in a user's personal codex.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "type": {
+          "type": "string",
+          "enum": ["Anime", "Movie", "Web Series", "Series", "OVA", "Special"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Plan to Watch", "Watching", "Completed", "On Hold", "Dropped"]
+        },
+        "markedForRewatch": {
+          "type": "boolean",
+          "description": "Independent flag indicating the entry is queued for rewatch regardless of watch status."
+        },
+        "rewatchCount": {
+          "type": "number",
+          "description": "Number of completed rewatches logged for this entry."
+        },
+        "lastRewatchedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO timestamp of the most recent logged rewatch."
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["", "S", "A", "B", "C", "D", "E", "F"]
+        },
+        "poster": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "link": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "year": {
+          "type": "number"
+        },
+        "episodes": {
+          "type": "number"
+        },
+        "episodesTotal": {
+          "type": "number"
+        },
+        "episodesWatched": {
+          "type": "number"
+        },
+        "season": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "genres": {
+          "type": "array"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "seasonCount": {
+          "type": "number"
+        },
+        "watchedSeasons": {
+          "type": "array"
+        },
+        "stremioId": {
+          "type": "string"
+        },
+        "jikanId": {
+          "type": "string"
+        },
+        "malId": {
+          "type": ["number", "string"]
+        },
+        "kitsuId": {
+          "type": "string"
+        },
+        "dateAdded": {
+          "type": "string"
+        }
+      },
+      "required": ["title"]
+    },
+    "FriendRelation": {
+      "title": "FriendRelation",
+      "description": "Represents a friend request or accepted friendship between two users.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["pending_sent", "pending_received", "accepted"]
+        },
+        "since": {
+          "type": "number"
+        },
+        "isFavorite": {
+          "type": "boolean"
+        },
+        "nickname": {
+          "type": "string",
+          "maxLength": 50
+        }
+      },
+      "required": ["status", "since"]
+    },
+    "SocialNotification": {
+      "title": "SocialNotification",
+      "description": "Notification sent to a user for friend events or media recommendations.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["friend_request", "request_accepted", "unfriended", "recommendation"]
+        },
+        "fromUid": {
+          "type": "string"
+        },
+        "fromUsername": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "sentAt": {
+          "type": "number"
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "itemTitle": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "itemPoster": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "itemTier": {
+          "type": "string",
+          "enum": ["", "S", "A", "B", "C", "D", "E", "F"]
+        },
+        "itemType": {
+          "type": "string",
+          "enum": ["", "Anime", "Movie", "Web Series", "Series", "OVA", "Special"]
+        },
+        "itemGenres": {
+          "type": "array"
+        },
+        "itemStremioId": {
+          "type": "string"
+        },
+        "itemJikanId": {
+          "type": "string"
+        },
+        "itemMalId": {
+          "type": ["number", "string"]
+        },
+        "itemKitsuId": {
+          "type": "string"
+        },
+        "itemLink": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "senderNote": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": ["type", "fromUid", "fromUsername", "sentAt", "read"]
+    }
+  },
+  "firestore": {
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameMapping" },
+      "description": "Unique username reservation and UID lookup table."
+    },
+    "/friendCodes/{code}": {
+      "schema": { "$ref": "#/entities/FriendCodeMapping" },
+      "description": "Get-only mapping from 9-12 digit invite code to user UID."
+    },
+    "/users/{userId}/profile/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public user social profile document (main)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-only PII and friend invite code document (main)."
+    },
+    "/users/{userId}/blocked/{otherUid}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Owner-only list of blocked UIDs."
+    },
+    "/users/{userId}/prefs/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPrefs" },
+      "description": "Owner-only preferences (e.g., rejected Discover items)."
+    },
+    "/users/{userId}/library/{itemId}": {
+      "schema": { "$ref": "#/entities/LibraryEntry" },
+      "description": "User's personal media archive entries."
+    },
+    "/users/{userId}/friends/{friendId}": {
+      "schema": { "$ref": "#/entities/FriendRelation" },
+      "description": "Friendship and friend request status documents."
+    },
+    "/users/{userId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/SocialNotification" },
+      "description": "Inbox notifications for friend events and recommendations."
+    }
+  }
+}
